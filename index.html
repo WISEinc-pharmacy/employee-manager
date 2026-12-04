@@ -120,7 +120,10 @@ body.role-viewer .sensitive-col { display: none !important; }
 .cert-expiry-status { min-height: 16px; font-size: 12px; font-weight: 600; }
 .cert-expiry-status.expired { color: var(--color-danger); }
 .cert-expiry-status.soon { color: var(--color-warn); }
+.child-birthdate-list { display: grid; gap: 10px; }
+.child-birthdate-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 0.6fr) auto; gap: 10px; align-items: end; padding: 10px; border: 1px solid var(--color-border); border-radius: 6px; }
 @media (max-width: 600px) { .cert-row { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .child-birthdate-row { grid-template-columns: 1fr; } }
 
 /* ===== チェックボックス群 ===== */
 .checkbox-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; }
@@ -247,6 +250,7 @@ body.role-viewer .sensitive-col { display: none !important; }
         <option value="産休復帰">産休復帰</option>
         <option value="育休復帰">育休復帰</option>
         <option value="パパ育休復帰">パパ育休復帰</option>
+        <option value="子ども加算の終了予定">子ども加算の終了予定</option>
       </select>
     </div>
     <div class="reminder-cards" id="reminderCards"></div>
@@ -1045,6 +1049,121 @@ function currentLocalDateString() {
   return `${year}-${month}-${day}`;
 }
 
+// TASK245-PURE-START
+function parseTask245Date(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+  return { year, month, day };
+}
+
+function formatTask245Date(year, month, day) {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function childSixteenthBirthday(birthDate) {
+  const birth = parseTask245Date(birthDate);
+  if (!birth) return '';
+  const year = birth.year + 16;
+  const day = birth.month === 2 && birth.day === 29 ? 28 : birth.day;
+  return formatTask245Date(year, birth.month, day);
+}
+
+function childAllowanceNoticeDate(birthDate) {
+  const birthday = parseTask245Date(childSixteenthBirthday(birthDate));
+  if (!birthday) return '';
+  const month = birthday.month === 1 ? 12 : birthday.month - 1;
+  const year = birthday.month === 1 ? birthday.year - 1 : birthday.year;
+  return formatTask245Date(year, month, 1);
+}
+
+function childAllowanceTargetStatus(employee) {
+  const source = employee && typeof employee === 'object' ? employee : {};
+  const employmentType = typeof source.employmentType === 'string' ? source.employmentType.trim() : '';
+  const rawJobType = typeof source.jobType === 'string' ? source.jobType.trim() : '';
+  const jobType = rawJobType === '事務' ? '一般職' : rawJobType;
+  const knownEmploymentTypes = ['正社員', '30時間正社員', '有期', 'パート', 'パート・アルバイト', '業務委託'];
+  const knownJobTypes = ['薬剤師', '一般職', '管理部'];
+
+  if (knownEmploymentTypes.includes(employmentType) && employmentType !== '正社員') return 'ineligible';
+  if (knownJobTypes.includes(jobType) && jobType !== '一般職') return 'ineligible';
+  if (employmentType === '正社員' && jobType === '一般職') return 'eligible';
+  return 'unknown';
+}
+
+function buildChildAllowanceRows(employee, todayStr) {
+  const source = employee && typeof employee === 'object' ? employee : {};
+  if (!parseTask245Date(todayStr) || source.status === '退職') return [];
+  const targetStatus = childAllowanceTargetStatus(source);
+  if (targetStatus === 'ineligible') return [];
+
+  const birthdates = Array.isArray(source.childrenBirthdates) ? source.childrenBirthdates : [];
+  const acknowledgements = Array.isArray(source.childAllowanceAck) ? source.childAllowanceAck : [];
+  return birthdates.flatMap((birthDate, index) => {
+    const normalizedBirthDate = typeof birthDate === 'string' ? birthDate.trim() : '';
+    const sixteenthBirthday = childSixteenthBirthday(normalizedBirthDate);
+    const notificationDate = childAllowanceNoticeDate(normalizedBirthDate);
+    const acknowledgementKey = `${notificationDate}|${normalizedBirthDate}`;
+    if (!notificationDate || todayStr < notificationDate || acknowledgements.includes(notificationDate) || acknowledgements.includes(acknowledgementKey)) return [];
+    return [{
+      employeeId: source.id || '',
+      name: source.name || '',
+      store: source.store || '',
+      childIndex: index,
+      childLabel: `第${index + 1}子`,
+      birthDate: normalizedBirthDate,
+      sixteenthBirthday,
+      notificationDate,
+      targetStatus,
+      targetLabel: targetStatus === 'unknown' ? '要確認' : '対象',
+    }];
+  });
+}
+// TASK245-PURE-END
+
+function normalizeChildrenBirthdates(values, keepEmpty) {
+  if (!Array.isArray(values)) return [];
+  return values.map(value => typeof value === 'string' ? value.trim() : '')
+    .filter(value => keepEmpty || Boolean(value));
+}
+
+function childBirthdateRowsHtml(values) {
+  const normalized = normalizeChildrenBirthdates(values, true);
+  const rows = normalized.length > 0 ? normalized : [''];
+  return rows.map((birthDate, index) => `<div class="child-birthdate-row">
+    <div class="form-group"><label>第${index + 1}子 生年月日</label><input type="date" class="child-birthdate-input" id="f_child_birthdate_${index}" value="${esc(birthDate)}" oninput="updateChildBirthdateAge(${index})"></div>
+    <div class="form-group"><label>年齢（自動）</label><input type="text" id="f_child_age_${index}" value="${esc(calcAge(birthDate))}" readonly style="background:#f5f7fa"></div>
+    <button type="button" class="btn btn-outline btn-sm" onclick="removeChildBirthdate(${index})">削除</button>
+  </div>`).join('');
+}
+
+function collectChildBirthdates(keepEmpty) {
+  const values = Array.from(document.querySelectorAll('.child-birthdate-input')).map(input => input.value);
+  return normalizeChildrenBirthdates(values, keepEmpty);
+}
+
+function renderChildBirthdateRows(values) {
+  const container = document.getElementById('childBirthdateRows');
+  if (container) container.innerHTML = childBirthdateRowsHtml(values);
+}
+
+function addChildBirthdate() {
+  renderChildBirthdateRows([...collectChildBirthdates(true), '']);
+}
+
+function removeChildBirthdate(index) {
+  const values = collectChildBirthdates(true);
+  values.splice(index, 1);
+  renderChildBirthdateRows(values);
+}
+
+function updateChildBirthdateAge(index) {
+  const birthDate = document.getElementById(`f_child_birthdate_${index}`)?.value || '';
+  const ageElement = document.getElementById(`f_child_age_${index}`);
+  if (ageElement) ageElement.value = calcAge(birthDate);
+}
+
 function certificationRowsHtml(rows) {
   const normalized = normalizeCertifications(rows);
   const todayStr = currentLocalDateString();
@@ -1071,6 +1190,7 @@ function updateCertExpiryStatus(index) {
 function openModal(id) {
   editingId = id || null;
   const e = id ? employees.find(x => x.id === id) : {};
+  const canEdit = userRole === 'admin' || userRole === 'editor';
   const conversion = normalizeConversion(e);
   const conversionTypeOptions = CONVERSION_TYPES.map(type =>
     `<option value="${esc(type)}" ${conversion.type === type ? 'selected' : ''}>${esc(type)}</option>`
@@ -1080,6 +1200,7 @@ function openModal(id) {
     : '';
   document.getElementById('empModalTitle').textContent = id ? '社員編集' : '社員追加';
   document.getElementById('btnDeleteEmp').style.display = id && userRole === 'admin' ? '' : 'none';
+  document.getElementById('btnSaveEmp').style.display = canEdit ? '' : 'none';
 
   const body = document.getElementById('empModalBody');
   body.innerHTML = `
@@ -1118,6 +1239,12 @@ function openModal(id) {
         <div class="form-group sensitive-col" style="grid-column:span 1;"><label>口座情報</label><input type="text" id="f_bankInfo" value="${esc(e.bankInfo)}"></div>
       </div>
     </div>
+
+    ${canEdit ? `<div class="form-section sensitive-col">
+      <h4>子どもの生年月日</h4>
+      <div id="childBirthdateRows" class="child-birthdate-list">${childBirthdateRowsHtml(e.childrenBirthdates)}</div>
+      <button type="button" class="btn btn-outline btn-sm" style="margin-top:10px;" onclick="addChildBirthdate()">子どもを追加</button>
+    </div>` : ''}
 
     <div class="form-section">
       <h4>採用条件</h4>
@@ -1256,6 +1383,9 @@ function getFormData() {
     jobType: g('f_jobType'), employmentType: g('f_employmentType'), position: g('f_position'),
     hireDate: g('f_hireDate'), leaveDate: g('f_leaveDate'), status: g('f_status'),
     postalCode: g('f_postalCode'), address: g('f_address'), birthDate: g('f_birthDate'),
+    childrenBirthdates: document.getElementById('childBirthdateRows')
+      ? collectChildBirthdates(false)
+      : normalizeChildrenBirthdates((employees.find(employee => employee.id === editingId) || {}).childrenBirthdates, false),
     phoneNumber: g('f_phoneNumber'), workHours: g('f_workHours'),
     emailPersonal: g('f_emailPersonal'), emailWork: g('f_emailWork'), bankInfo: g('f_bankInfo'),
     empInsuranceNo: g('f_empInsuranceNo'), empInsuranceDate: g('f_empInsuranceDate'),
@@ -1285,6 +1415,7 @@ function getFormData() {
 }
 
 async function saveEmployee() {
+  if (userRole !== 'admin' && userRole !== 'editor') return alert('編集権限がありません');
   const data = getFormData();
   if (!data.name) return alert('氏名は必須です');
   try {
@@ -1321,7 +1452,9 @@ function closeModal(id) {
 // ===== リマインド =====
 function computeReminders() {
   const today = new Date().toISOString().slice(0, 10);
+  const childToday = currentLocalDateString();
   const in90 = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+  const canManageChildren = userRole === 'admin' || userRole === 'editor';
   reminders = [];
 
   for (const e of employees) {
@@ -1348,11 +1481,30 @@ function computeReminders() {
         });
       }
     }
+    if (canManageChildren) {
+      for (const row of buildChildAllowanceRows(e, childToday)) {
+        reminders.push({
+          kind: 'childAllowance',
+          type: '子ども加算の終了予定',
+          date: row.notificationDate,
+          name: row.name,
+          store: row.store,
+          employeeId: row.employeeId,
+          childLabel: row.childLabel,
+          birthDate: row.birthDate,
+          sixteenthBirthday: row.sixteenthBirthday,
+          targetLabel: row.targetLabel,
+          notificationDate: row.notificationDate,
+          overdue: row.notificationDate < childToday,
+          actionRequired: true,
+        });
+      }
+    }
   }
 
   reminders.sort((a, b) => a.date.localeCompare(b.date));
   const badge = document.getElementById('reminderBadge');
-  const overdue = reminders.filter(r => r.overdue).length;
+  const overdue = reminders.filter(r => r.overdue || r.actionRequired).length;
   badge.textContent = overdue;
   badge.style.display = overdue > 0 ? '' : 'none';
   renderReminders();
@@ -1367,8 +1519,21 @@ function renderReminders() {
   document.getElementById('reminderCards').innerHTML = list.length === 0
     ? '<p style="color:var(--color-text-sub);padding:20px;">リマインド項目はありません</p>'
     : list.map(r => {
-      const daysLeft = Math.ceil((new Date(r.date) - new Date(today)) / 86400000);
+      const comparisonToday = r.kind === 'childAllowance' ? currentLocalDateString() : today;
+      const daysLeft = Math.ceil((new Date(r.date) - new Date(comparisonToday)) / 86400000);
       const label = daysLeft < 0 ? `${Math.abs(daysLeft)}日超過` : daysLeft === 0 ? '本日' : `あと${daysLeft}日`;
+      if (r.kind === 'childAllowance') {
+        return `<div class="reminder-card ${r.overdue ? 'overdue' : ''}">
+          <div class="type">子ども加算の終了予定</div>
+          <div class="name clickable" onclick="openModal('${r.employeeId}')">${esc(r.name)}</div>
+          <div class="detail">所属店舗: ${esc(r.store || '-')} / ${esc(r.childLabel)}</div>
+          <div class="detail">加算終了 / 16歳の誕生日: ${esc(r.sixteenthBirthday)}</div>
+          <div class="detail">適用月: 要確認 / 加算額: 月額－6,000円</div>
+          <div class="detail">対象判定: ${esc(r.targetLabel)}</div>
+          <div class="date ${r.overdue ? 'overdue' : 'upcoming'}">通知日: ${esc(r.notificationDate)} (${label})</div>
+          <button type="button" class="btn btn-primary btn-sm" style="margin-top:10px;" onclick="confirmChildAllowance('${r.employeeId}', '${r.notificationDate}', '${r.birthDate}')">確認済み</button>
+        </div>`;
+      }
       return `<div class="reminder-card ${r.overdue ? 'overdue' : ''}">
         <div class="type">${esc(r.type)}</div>
         <div class="name clickable" onclick="openModal('${r.employeeId}')">${esc(r.name)}</div>
@@ -1377,6 +1542,24 @@ function renderReminders() {
       </div>`;
     }).join('');
   document.getElementById('reminderCount').textContent = `${list.length}件`;
+}
+
+async function confirmChildAllowance(employeeId, notificationDate, birthDate) {
+  if (userRole !== 'admin' && userRole !== 'editor') return alert('編集権限がありません');
+  const employee = employees.find(item => item.id === employeeId);
+  if (!employee || !parseTask245Date(notificationDate) || !parseTask245Date(birthDate)) return alert('対象データを確認できません');
+  const acknowledgementKey = `${notificationDate}|${birthDate}`;
+  try {
+    await db.collection('employees').doc(employeeId).update({
+      childAllowanceAck: firebase.firestore.FieldValue.arrayUnion(acknowledgementKey),
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+      updatedBy: currentUser.email,
+    });
+    employee.childAllowanceAck = [...new Set([...(Array.isArray(employee.childAllowanceAck) ? employee.childAllowanceAck : []), acknowledgementKey])];
+    computeReminders();
+  } catch (error) {
+    alert('確認済みの保存に失敗: ' + error.message);
+  }
 }
 
 // ===== HR スレッド ステータス表示 =====
