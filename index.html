@@ -709,7 +709,7 @@ function sortEmployees(list) {
 }
 
 // CONVERSION-BEGIN
-const CONVERSION_TYPES = ['40時間正社員', '30時間正社員', '業務委託'];
+const CONVERSION_TYPES = ['40時間正社員', '30時間正社員', 'パート・アルバイト', '業務委託'];
 
 function extractConversionDate(value) {
   const text = value == null ? '' : String(value);
@@ -746,6 +746,10 @@ function normalizeConversionType(value) {
     '30h正社員': '30時間正社員',
     '30時間時短社員': '30時間正社員',
     '30h時短社員': '30時間正社員',
+    'パート・アルバイト': 'パート・アルバイト',
+    'パートアルバイト': 'パート・アルバイト',
+    'パート': 'パート・アルバイト',
+    'アルバイト': 'パート・アルバイト',
     '業務委託': '業務委託',
   };
   return aliases[compact] || '';
